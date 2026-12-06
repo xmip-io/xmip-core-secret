@@ -3,9 +3,10 @@
 //! What Xmip stores of its own is sealed under a [`DataKey`], and a data key
 //! is never stored as it is: a [`KeyStore`] wraps it under a
 //! key-encryption key named by a [`KekName`], and only the wrapped bytes are
-//! written anywhere. The key-encryption key lives in the platform's key store
-//! — DPAPI on Windows, a file only the Service Identity can read on Linux,
-//! the keychain on macOS — each a technology mounted beside this source. A
+//! written anywhere. The key-encryption key lives in a key store — by
+//! default DPAPI on Windows and a file only the Service Identity can read on
+//! every Unix, and the keychain on macOS where a node names it (ADR-0063,
+//! amendment 2026-12-06) — each a technology mounted beside this source. A
 //! hardware module over PKCS#11 or a vault is a further technology of the
 //! same trait, reserved in `architecture.toml` until one is written.
 //!
