@@ -94,6 +94,10 @@ impl<H: KekHolder> KeyStore for Held<H> {
         }
         DataKey::from_bytes(&opened)
     }
+
+    fn reached(&self, kek: &KekName) -> Result<(), SecretError> {
+        self.kek_or_create(kek).map(drop)
+    }
 }
 
 #[cfg(test)]
@@ -134,6 +138,53 @@ mod tests {
         assert_matches!(
             store.unwrap(&name("absent"), &[0; 60]),
             Err(SecretError::MissingKek { .. })
+        );
+    }
+
+    /// A holder that answers it holds no key and makes none, as the macOS
+    /// keychain does to a process outside a login session.
+    struct Locked;
+
+    impl KekHolder for Locked {
+        fn store(&self) -> Store {
+            Store {
+                technology: "locked",
+                place: "nowhere".to_string(),
+            }
+        }
+
+        fn read(&self, _: &KekName) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
+            Ok(None)
+        }
+
+        fn create(&self, _: &KekName, _: &[u8]) -> Result<(), SecretError> {
+            Err(SecretError::store("locked"))
+        }
+    }
+
+    #[test]
+    fn a_store_is_reached_with_its_key_kept_or_refuses_as_a_wrap_would() {
+        let store = Held::new(Memory::default());
+        store
+            .reached(&name("runtime"))
+            .expect("reached, its key made");
+        let made = store.holder.read(&name("runtime")).expect("read");
+        assert!(made.is_some(), "made as the first wrap would make it");
+        let key = DataKey::generate();
+        let wrapped = store.wrap(&name("runtime"), &key).expect("wrapped");
+        store
+            .reached(&name("runtime"))
+            .expect("reached, its key kept");
+        let back = store.unwrap(&name("runtime"), &wrapped).expect("unwrapped");
+        assert_eq!(back.bytes(), key.bytes());
+        let locked = Held::new(Locked);
+        let refused = locked.reached(&name("runtime")).expect_err("locked");
+        assert_eq!(refused, SecretError::store("locked"));
+        assert_eq!(
+            locked
+                .wrap(&name("runtime"), &DataKey::generate())
+                .expect_err("locked"),
+            refused
         );
     }
 

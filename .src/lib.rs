@@ -74,4 +74,17 @@ pub trait KeyStore: Send + Sync {
     /// is never created here — and [`SecretError::Refused`] when the
     /// wrapped bytes fail their authentication tag.
     fn unwrap(&self, kek: &KekName, wrapped: &[u8]) -> Result<DataKey, SecretError>;
+
+    /// Whether the store keeps and gives `kek` now, asked before anything
+    /// is started on it: the key read where the store keeps it, or made
+    /// where it holds none yet, as the first [`KeyStore::wrap`] would make
+    /// it. A store may answer a key it does not hold and refuse to make one:
+    /// the macOS keychain, locked to a process outside a login session,
+    /// says it holds no such key (open problem 226).
+    ///
+    /// # Errors
+    ///
+    /// The store's own refusal, the one [`KeyStore::wrap`] or
+    /// [`KeyStore::unwrap`] would meet.
+    fn reached(&self, kek: &KekName) -> Result<(), SecretError>;
 }
