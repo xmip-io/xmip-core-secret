@@ -2,7 +2,7 @@
 
 The key home (ADR-0063 clause 4): where Xmip's keys come from. Created on the
 owner's word of 2026-09-25, when he chose the platform's key store, pluggable,
-over a vault only or PKCS#11 only.
+over a vault only or PKCS #11 (Public-Key Cryptography Standards #11) only.
 
 ## What it is
 
@@ -15,13 +15,13 @@ over a vault only or PKCS#11 only.
   rest: AES-256-GCM under a fresh random nonce with the value's place as
   associated data (`seal`, `open`) — or after a prefix, into a buffer
   that already holds others, a store's whole batch sealed into one
-  (`seal_after`, `seal_into`, `sealed_length`; 2026-11-20) —
+  (`seal_after`, `seal_into`, `sealed_length`) —
   HKDF-SHA-256 for a key per purpose
   (`derive`), keyed BLAKE3 for a name that can be looked up without saying
   what it names (`keyed_hash`; ADR-0063, amendment 2026-11-02). The cipher
   is set up from the key once, at its first use, and kept with it: a
-  Storage node seals and opens some sixty times a Message under one key,
-  and set it up again each time until 2026-10-21. The cipher and the
+  Storage node seals and opens some sixty times a Message under one key.
+  The cipher and the
   derivation go through aws-lc-rs, the crypto
   `xmip-core-library-tls` already builds (rustls's default provider, with
   `prebuilt-nasm`, so a Windows build needs no NASM). The key and the nonce
@@ -34,7 +34,7 @@ over a vault only or PKCS#11 only.
 - **`KekHolder` and `Held`** — a technology that keeps a key-encryption key as
   bytes implements `KekHolder` (read, create, never replace); `Held` makes it a
   `KeyStore`, so the wrapping is here once and no technology carries it.
-- **`private_file`** — how every key and identity the estate keeps on disk
+- **`private_file`** — how every key and identity the estate keeps in a file
   is written, once: the key-encryption keys here, a node's certificate and
   key and the cluster's authority (`xmip-core-provision` and its
   technologies), an ACME account key, and a person's operator key, which
@@ -50,7 +50,7 @@ over a vault only or PKCS#11 only.
   anyway where it is held with delete sharing (the standard library's
   rename with POSIX semantics), and a written file held so is waited out a
   millisecond at a time, five times at most; a switch that fails leaves no
-  written file behind (open problem 49, resolved 2026-10-23). A directory it creates is owner-only too
+  written file behind. A directory it creates is owner-only too
   (`0700`, or the same list inherited by what is made inside); one already
   there keeps what it has. `replace_readable` keeps a file that is not
   secret — a chain, the anchors a surface trusts — whole and synced the same
@@ -90,8 +90,10 @@ cannot be where a key-encryption key lives.
 
 Not rotation or recovery yet: a lost key-encryption key is lost data
 (ADR-0063, Consequences), and both belong to this capability's next design.
-Not the secrets a transport presents — the home phase D's secrets were
-missing (`market-position.md` section 8) — though that is to be here too.
+Not where the secrets a Location presents are kept: they are rows of the
+administration database's `secret` table, each value sealed by the Storage
+node under that database's data key, derived for the purpose from a
+`DataKey` this capability wraps (ADR-0063, amendment 2026-10-29).
 
 ## The system call
 
