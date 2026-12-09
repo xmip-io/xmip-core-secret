@@ -61,7 +61,7 @@ pub fn directory(path: &Path) -> Result<()> {
         windows => {
             if let Some(parent) = path
                 .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
+                .filter(|parent| !parent.is_empty())
             {
                 directory(parent)?;
             }
@@ -115,8 +115,9 @@ fn switched(path: &Path, fresh: &Path) -> Result<()> {
     synced(parent(path))
 }
 
-/// The written file `fresh` removed once it is wanted no more — linked, or
-/// failed to be put in place — tried as [`held_out`] tries. A step that
+/// The written file `fresh` removed once it is wanted no more — linked,
+/// failed to be written, or failed to be put in place — tried as
+/// [`held_out`] tries. A step that
 /// failed says its own failure, and a file that cannot be removed is a
 /// leftover [`sweep`] takes.
 fn discarded(fresh: &Path) {
@@ -290,13 +291,7 @@ fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
         .write_all(bytes)
         .and_then(|()| on_sync(|| file.sync_all()));
     drop(file);
-    kept.inspect_err(|_| {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the write's failure is the one said; sweep takes a file left"
-        )]
-        let _ = fs::remove_file(&fresh);
-    })?;
+    kept.inspect_err(|_| discarded(&fresh))?;
     Ok(fresh)
 }
 
@@ -318,7 +313,7 @@ fn opened(path: &Path) -> Result<File> {
 /// The directory `path` is in; the current one for a bare name.
 fn parent(path: &Path) -> &Path {
     path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
+        .filter(|parent| !parent.is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
 

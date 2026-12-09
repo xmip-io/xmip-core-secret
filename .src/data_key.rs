@@ -2,6 +2,9 @@
 
 use crate::SecretError;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+// aws-lc-rs's one error, which says nothing: matched by its name where it
+// is turned into this crate's.
+use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::hkdf;
 use codec::random;
 use std::fmt;
@@ -59,10 +62,12 @@ impl DataKey {
 
     /// A key from bytes a store kept: exactly thirty-two of them.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, SecretError> {
-        let bytes: [u8; KEY_LEN] = bytes.try_into().map_err(|_| SecretError::Invalid {
-            what: format!("a key of {} bytes, not {KEY_LEN}", bytes.len()),
-        })?;
-        Ok(Self::of(Zeroizing::new(bytes)))
+        let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes) else {
+            return Err(SecretError::Invalid {
+                what: format!("a key of {} bytes, not {KEY_LEN}", bytes.len()),
+            });
+        };
+        Ok(Self::of(Zeroizing::new(key)))
     }
 
     /// The key's bytes as a primary Storage node hands them to its standby,
@@ -104,7 +109,7 @@ impl DataKey {
             .extract(self.bytes())
             .expand(&[purpose], KeyLength)
             .and_then(|okm| okm.fill(bytes.as_mut()))
-            .map_err(|_| SecretError::store("key derivation failed"))?;
+            .map_err(|Unspecified| SecretError::store("key derivation failed"))?;
         Ok(Self::of(bytes))
     }
 
@@ -170,7 +175,7 @@ impl DataKey {
                         Aad::from(aad),
                         &mut out[start..],
                     )
-                    .map_err(|_| SecretError::store("sealing failed"))
+                    .map_err(|Unspecified| SecretError::store("sealing failed"))
             })
             .inspect_err(|_| out.truncate(before))?;
         out.extend_from_slice(sealed.as_ref());
@@ -199,13 +204,13 @@ impl DataKey {
         }
         let (nonce, body) = sealed.split_at(NONCE_LEN);
         let nonce = Nonce::try_assume_unique_for_key(nonce)
-            .map_err(|_| SecretError::store("nonce length"))?;
+            .map_err(|Unspecified| SecretError::store("nonce length"))?;
         // Opened in place, the tag cut off: one allocation.
         let mut body = body.to_vec();
         let opened = self
             .cipher()?
             .open_in_place(nonce, Aad::from(aad), &mut body)
-            .map_err(|_| SecretError::Refused {
+            .map_err(|Unspecified| SecretError::Refused {
                 reason: "the authentication tag does not match: altered, another key, \
                          or another place"
                     .to_string(),
@@ -230,7 +235,7 @@ impl DataKey {
         }
         let cipher = UnboundKey::new(&AES_256_GCM, self.bytes())
             .map(LessSafeKey::new)
-            .map_err(|_| SecretError::store("AES-256-GCM refused the key"))?;
+            .map_err(|Unspecified| SecretError::store("AES-256-GCM refused the key"))?;
         Ok(self.cipher.get_or_init(|| cipher))
     }
 }
