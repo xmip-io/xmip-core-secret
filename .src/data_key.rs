@@ -249,9 +249,12 @@ mod tests {
     #[test]
     fn what_is_sealed_opens_with_the_same_key_and_place() {
         let key = DataKey::generate();
-        let sealed = key.seal(b"orders/4711", b"payload").expect("sealed");
+        let sealed = key
+            .seal(b"orders/4711", b"payload")
+            .expect("the text should be sealed");
         assert_eq!(
-            key.open(b"orders/4711", &sealed).expect("opened"),
+            key.open(b"orders/4711", &sealed)
+                .expect("the sealed text should open"),
             b"payload"
         );
     }
@@ -259,10 +262,14 @@ mod tests {
     #[test]
     fn a_key_handed_and_taken_opens_what_its_giver_sealed_and_nothing_else_is_a_key() {
         let key = DataKey::generate();
-        let sealed = key.seal(b"orders/4711", b"payload").expect("sealed");
-        let taken = DataKey::taken(&key.handed()).expect("taken");
+        let sealed = key
+            .seal(b"orders/4711", b"payload")
+            .expect("the text should be sealed");
+        let taken = DataKey::taken(&key.handed()).expect("a handed key should be taken");
         assert_eq!(
-            taken.open(b"orders/4711", &sealed).expect("opened"),
+            taken
+                .open(b"orders/4711", &sealed)
+                .expect("the sealed text should open"),
             b"payload"
         );
         assert!(DataKey::taken(&[7; 31]).is_err(), "thirty-one bytes");
@@ -273,32 +280,44 @@ mod tests {
         let key = DataKey::generate();
         let mut out = b"kept".to_vec();
         key.seal_into(&mut out, &[1], b"a", b"first")
-            .expect("sealed");
+            .expect("the text should be sealed");
         let between = out.len();
         key.seal_into(&mut out, &[1], b"b", b"second")
-            .expect("sealed");
+            .expect("the text should be sealed");
         assert_eq!(&out[..4], b"kept", "what it held before, as it was");
         let (first, second) = (&out[4..between], &out[between..]);
         assert_eq!(first.len(), DataKey::sealed_length(1 + 5));
         assert_eq!(first[0], 1, "the prefix first");
-        assert_eq!(key.open(b"a", &first[1..]).expect("opened"), b"first");
-        assert_eq!(key.open(b"b", &second[1..]).expect("opened"), b"second");
-        let alone = key.seal_after(&[1], b"a", b"first").expect("sealed");
+        assert_eq!(
+            key.open(b"a", &first[1..])
+                .expect("the sealed text should open"),
+            b"first"
+        );
+        assert_eq!(
+            key.open(b"b", &second[1..])
+                .expect("the sealed text should open"),
+            b"second"
+        );
+        let alone = key
+            .seal_after(&[1], b"a", b"first")
+            .expect("the text should be sealed");
         assert_eq!(alone.capacity(), alone.len(), "one allocation, its length");
     }
 
     #[test]
     fn every_seal_takes_a_fresh_nonce() {
         let key = DataKey::generate();
-        let first = key.seal(b"a", b"same").expect("sealed");
-        let second = key.seal(b"a", b"same").expect("sealed");
+        let first = key.seal(b"a", b"same").expect("the text should be sealed");
+        let second = key.seal(b"a", b"same").expect("the text should be sealed");
         assert_ne!(first, second);
     }
 
     #[test]
     fn an_altered_byte_is_refused() {
         let key = DataKey::generate();
-        let mut sealed = key.seal(b"a", b"payload").expect("sealed");
+        let mut sealed = key
+            .seal(b"a", b"payload")
+            .expect("the text should be sealed");
         let last = sealed.len() - 1;
         sealed[last] ^= 1;
         assert_matches!(key.open(b"a", &sealed), Err(SecretError::Refused { .. }));
@@ -307,7 +326,9 @@ mod tests {
     #[test]
     fn another_key_or_another_place_is_refused() {
         let key = DataKey::generate();
-        let sealed = key.seal(b"a", b"payload").expect("sealed");
+        let sealed = key
+            .seal(b"a", b"payload")
+            .expect("the text should be sealed");
         let other = DataKey::generate();
         assert_matches!(other.open(b"a", &sealed), Err(SecretError::Refused { .. }));
         assert_matches!(key.open(b"b", &sealed), Err(SecretError::Refused { .. }));
@@ -320,10 +341,15 @@ mod tests {
     #[test]
     fn derived_keys_differ_by_purpose_and_repeat_for_the_same_one() {
         let key = DataKey::generate();
-        let a = key.derive(b"record").expect("derived");
-        let b = key.derive(b"lookup").expect("derived");
+        let a = key.derive(b"record").expect("a key should be derived");
+        let b = key.derive(b"lookup").expect("a key should be derived");
         assert_ne!(a.bytes(), b.bytes());
-        assert_eq!(a.bytes(), key.derive(b"record").expect("derived").bytes());
+        assert_eq!(
+            a.bytes(),
+            key.derive(b"record")
+                .expect("a key should be derived")
+                .bytes()
+        );
     }
 
     #[test]

@@ -82,13 +82,18 @@ mod tests {
         let base = file::temporary::Folder::new("secret-key-directory");
         let directory = base.join("keys");
         let keys = KeyDirectory::new(&directory);
-        keys.create_directory().expect("made");
-        let name = KekName::new("runtime").expect("a name");
+        keys.create_directory()
+            .expect("the directory should be made");
+        let name = KekName::new("runtime").expect("the key's name should be valid");
 
         assert_eq!(keys.path(&name), directory.join("runtime.kek"));
-        keys.create(&name, &[1; 32]).expect("kept");
+        keys.create(&name, &[1; 32])
+            .expect("the key should be kept");
         let again = keys.create(&name, &[2; 32]);
         assert_matches!(again, Err(SecretError::Store { .. }), "{again:?}");
-        assert_eq!(std::fs::read(keys.path(&name)).expect("read"), [1; 32]);
+        assert_eq!(
+            std::fs::read(keys.path(&name)).expect("the key file should be read"),
+            [1; 32]
+        );
     }
 }

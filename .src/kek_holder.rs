@@ -32,6 +32,7 @@ pub trait KekHolder: Send + Sync {
 
 /// A [`KeyStore`] over a [`KekHolder`]: the key-encryption key is read from
 /// the holder, and a data key is sealed under it with its name as the place.
+#[derive(Debug)]
 pub struct Held<H> {
     holder: H,
 }
@@ -107,15 +108,19 @@ mod tests {
     use std::assert_matches;
 
     fn name(text: &str) -> KekName {
-        KekName::new(text).expect("name")
+        KekName::new(text).expect("the key's name should be valid")
     }
 
     #[test]
     fn a_wrapped_key_unwraps_to_the_same_key() {
         let store = Held::new(Memory::default());
         let key = DataKey::generate();
-        let wrapped = store.wrap(&name("runtime"), &key).expect("wrapped");
-        let back = store.unwrap(&name("runtime"), &wrapped).expect("unwrapped");
+        let wrapped = store
+            .wrap(&name("runtime"), &key)
+            .expect("the key should be wrapped");
+        let back = store
+            .unwrap(&name("runtime"), &wrapped)
+            .expect("the wrapped key should unwrap");
         assert_eq!(back.bytes(), key.bytes());
         assert!(!wrapped.windows(KEY_LEN).any(|w| w == key.bytes()));
     }
@@ -124,8 +129,12 @@ mod tests {
     fn wrapping_creates_the_key_once_and_reuses_it() {
         let store = Held::new(Memory::default());
         let key = DataKey::generate();
-        let first = store.wrap(&name("runtime"), &key).expect("wrapped");
-        let second = store.wrap(&name("runtime"), &key).expect("wrapped");
+        let first = store
+            .wrap(&name("runtime"), &key)
+            .expect("the key should be wrapped");
+        let second = store
+            .wrap(&name("runtime"), &key)
+            .expect("the key should be wrapped");
         assert!(store.unwrap(&name("runtime"), &first).is_ok());
         assert!(store.unwrap(&name("runtime"), &second).is_ok());
     }
@@ -167,23 +176,32 @@ mod tests {
         let store = Held::new(Memory::default());
         store
             .reached(&name("runtime"))
-            .expect("reached, its key made");
-        let made = store.holder.read(&name("runtime")).expect("read");
+            .expect("the store should be reached, its key made");
+        let made = store
+            .holder
+            .read(&name("runtime"))
+            .expect("the holder should be read");
         assert!(made.is_some(), "made as the first wrap would make it");
         let key = DataKey::generate();
-        let wrapped = store.wrap(&name("runtime"), &key).expect("wrapped");
+        let wrapped = store
+            .wrap(&name("runtime"), &key)
+            .expect("the key should be wrapped");
         store
             .reached(&name("runtime"))
-            .expect("reached, its key kept");
-        let back = store.unwrap(&name("runtime"), &wrapped).expect("unwrapped");
+            .expect("the store should be reached, its key kept");
+        let back = store
+            .unwrap(&name("runtime"), &wrapped)
+            .expect("the wrapped key should unwrap");
         assert_eq!(back.bytes(), key.bytes());
         let locked = Held::new(Locked);
-        let refused = locked.reached(&name("runtime")).expect_err("locked");
+        let refused = locked
+            .reached(&name("runtime"))
+            .expect_err("a locked holder should refuse");
         assert_eq!(refused, SecretError::store("locked"));
         assert_eq!(
             locked
                 .wrap(&name("runtime"), &DataKey::generate())
-                .expect_err("locked"),
+                .expect_err("a locked holder should refuse"),
             refused
         );
     }
@@ -192,8 +210,12 @@ mod tests {
     fn a_key_wrapped_under_one_name_does_not_open_under_another() {
         let store = Held::new(Memory::default());
         let key = DataKey::generate();
-        let wrapped = store.wrap(&name("one"), &key).expect("wrapped");
-        store.wrap(&name("two"), &key).expect("creates two");
+        let wrapped = store
+            .wrap(&name("one"), &key)
+            .expect("the key should be wrapped");
+        store
+            .wrap(&name("two"), &key)
+            .expect("wrapping should create the key two");
         assert_matches!(
             store.unwrap(&name("two"), &wrapped),
             Err(SecretError::Refused { .. })

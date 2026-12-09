@@ -111,10 +111,20 @@ pub fn replace_readable(path: &Path, bytes: &[u8]) -> Result<()> {
 /// while it is held, is waited out a few milliseconds at most
 /// ([`HELD_TRIES`]); on Unix a rename is never refused for a reader.
 fn switched(path: &Path, fresh: &Path) -> Result<()> {
-    held_out(|| fs::rename(fresh, path)).inspect_err(|_| {
-        let _ = held_out(|| fs::remove_file(fresh));
-    })?;
+    held_out(|| fs::rename(fresh, path)).inspect_err(|_| discarded(fresh))?;
     synced(parent(path))
+}
+
+/// The written file `fresh` removed once it is wanted no more — linked, or
+/// failed to be put in place — tried as [`held_out`] tries. A step that
+/// failed says its own failure, and a file that cannot be removed is a
+/// leftover [`sweep`] takes.
+fn discarded(fresh: &Path) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the step's own failure is the one said; sweep takes a file left"
+    )]
+    let _ = held_out(|| fs::remove_file(fresh));
 }
 
 /// How often a step another process refuses for a moment is tried, a
@@ -237,12 +247,11 @@ pub fn create_readable(path: &Path, bytes: &[u8]) -> Result<()> {
 /// nothing is left behind.
 fn linked(path: &Path, fresh: &Path) -> Result<()> {
     let placed = cfg_select! {
-        windows => held_out(|| windows::moved_unless_there(fresh, path)).inspect_err(|_| {
-            let _ = held_out(|| fs::remove_file(fresh));
-        }),
+        windows => held_out(|| windows::moved_unless_there(fresh, path))
+            .inspect_err(|_| discarded(fresh)),
         _ => {{
             let linked = fs::hard_link(fresh, path);
-            let _ = held_out(|| fs::remove_file(fresh));
+            discarded(fresh);
             linked
         }}
     };
@@ -282,6 +291,10 @@ fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
         .and_then(|()| on_sync(|| file.sync_all()));
     drop(file);
     kept.inspect_err(|_| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write's failure is the one said; sweep takes a file left"
+        )]
         let _ = fs::remove_file(&fresh);
     })?;
     Ok(fresh)
@@ -345,16 +358,17 @@ mod tests {
         cfg_select! {
             unix => {
                 use std::os::unix::fs::MetadataExt;
-                format!("{:o}", fs::metadata(path).expect("metadata").mode() & 0o777)
+                let metadata = fs::metadata(path).expect("the file's metadata should be read");
+                format!("{:o}", metadata.mode() & 0o777)
             }
-            windows => described(path).expect("described"),
+            windows => described(path).expect("the file's access list should be described"),
         }
     }
 
     fn owner(directory: bool) -> String {
         cfg_select! {
             unix => (if directory { "700" } else { "600" }).to_string(),
-            windows => owner_only(directory).expect("owner only"),
+            windows => owner_only(directory).expect("the owner-only list should be written"),
         }
     }
 
@@ -362,12 +376,15 @@ mod tests {
     fn a_private_file_and_its_directory_are_the_owners_alone() {
         let (_folder, base) = place("access");
         let path = base.join("inner").join("key.pem");
-        replace(&path, b"secret").expect("kept");
-        assert_eq!(fs::read(&path).expect("read"), b"secret");
+        replace(&path, b"secret").expect("the file should be kept");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"secret");
         assert_eq!(access(&path), owner(false));
-        assert_eq!(access(path.parent().expect("parent")), owner(true));
+        assert_eq!(
+            access(path.parent().expect("the path should have a parent")),
+            owner(true)
+        );
         assert_eq!(access(&base), owner(true));
-        create(&base.join("account.key"), b"made").expect("created");
+        create(&base.join("account.key"), b"made").expect("the file should be created");
         assert_eq!(access(&base.join("account.key")), owner(false));
     }
 
@@ -375,13 +392,16 @@ mod tests {
     fn a_file_is_replaced_whole_and_created_never_over_one() {
         let (_folder, base) = place("replace");
         let path = base.join("key.pem");
-        replace(&path, b"first").expect("kept");
-        replace(&path, b"second").expect("replaced");
-        assert_eq!(fs::read(&path).expect("read"), b"second");
-        let refused = create(&path, b"third").expect_err("there already");
+        replace(&path, b"first").expect("the file should be kept");
+        replace(&path, b"second").expect("the file should be replaced");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
+        let refused =
+            create(&path, b"third").expect_err("a file already there should refuse the create");
         assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&path).expect("read"), b"second");
-        let left: Vec<_> = fs::read_dir(&base).expect("listed").collect();
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
+        let left: Vec<_> = fs::read_dir(&base)
+            .expect("the folder should be listed")
+            .collect();
         assert_eq!(left.len(), 1, "no written file is left beside it");
     }
 
@@ -389,12 +409,12 @@ mod tests {
     fn a_crash_after_the_bytes_are_written_leaves_the_file_as_it_was() {
         let (_folder, base) = place("crash");
         let path = base.join("key.pem");
-        replace(&path, b"old").expect("kept");
-        let fresh = written(&path, b"new", Access::Owner).expect("written");
-        assert_eq!(fs::read(&path).expect("read"), b"old");
+        replace(&path, b"old").expect("the file should be kept");
+        let fresh = written(&path, b"new", Access::Owner).expect("the file should be written");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"old");
         assert_eq!(access(&fresh), owner(false), "owner-only before a byte");
-        replace(&path, b"newer").expect("replaced after the crash");
-        assert_eq!(fs::read(&path).expect("read"), b"newer");
+        replace(&path, b"newer").expect("the file should be replaced after the crash");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"newer");
 
         // The next to open the folder sweeps what the crash left, and only that.
         let lookalikes = [
@@ -405,26 +425,28 @@ mod tests {
             ".key.pem.0123456789abcdef.old",
         ];
         for name in lookalikes {
-            fs::write(base.join(name), b"kept").expect("written");
+            fs::write(base.join(name), b"kept").expect("the file should be written");
         }
         assert!(fresh.exists());
-        sweep(&base).expect("swept");
+        sweep(&base).expect("the folder should be swept");
         assert!(!fresh.exists(), "the leftover is removed");
         for name in lookalikes {
             assert!(base.join(name).exists(), "{name} is not a leftover");
         }
-        assert_eq!(fs::read(&path).expect("read"), b"newer");
-        sweep(&base.join("absent")).expect("a missing folder holds none");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"newer");
+        sweep(&base.join("absent")).expect("a missing folder should hold no leftover");
     }
 
     #[test]
     fn a_readable_file_is_replaced_whole_and_synced() {
         let (_folder, base) = place("readable");
         let path = base.join("chain.pem");
-        replace_readable(&path, b"first").expect("kept");
-        replace_readable(&path, b"second").expect("replaced");
-        assert_eq!(fs::read(&path).expect("read"), b"second");
-        let left: Vec<_> = fs::read_dir(&base).expect("listed").collect();
+        replace_readable(&path, b"first").expect("the file should be kept");
+        replace_readable(&path, b"second").expect("the file should be replaced");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
+        let left: Vec<_> = fs::read_dir(&base)
+            .expect("the folder should be listed")
+            .collect();
         assert_eq!(left.len(), 1, "no written file is left beside it");
         assert_ne!(access(&path), owner(false), "readable as the folder lets");
     }
@@ -433,19 +455,25 @@ mod tests {
     fn a_readable_file_is_created_whole_and_never_over_one() {
         let (_folder, base) = place("created-readable");
         let path = base.join("inner").join("operator.pem");
-        create_readable(&path, b"first").expect("created");
-        assert_eq!(fs::read(&path).expect("read"), b"first");
-        let refused = create_readable(&path, b"second").expect_err("there already");
+        create_readable(&path, b"first").expect("the file should be created");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"first");
+        let refused = create_readable(&path, b"second")
+            .expect_err("a file already there should refuse the create");
         assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&path).expect("read"), b"first");
-        let folder = path.parent().expect("parent");
-        let left: Vec<_> = fs::read_dir(folder).expect("listed").collect();
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"first");
+        let folder = path.parent().expect("the path should have a parent");
+        let left: Vec<_> = fs::read_dir(folder)
+            .expect("the folder should be listed")
+            .collect();
         assert_eq!(left.len(), 1, "no written file is left beside it");
         assert_ne!(access(&path), owner(false), "readable as the folder lets");
         // A chain created, then renewed at once: on Windows a created file
         // that had been given a second name was refused this rename.
-        replace_readable(&path, b"renewed").expect("renewed");
-        assert_eq!(fs::read(&path).expect("read"), b"renewed");
+        replace_readable(&path, b"renewed").expect("the file should be renewed");
+        assert_eq!(
+            fs::read(&path).expect("the file should be read"),
+            b"renewed"
+        );
     }
 
     /// The share mode a scanner reads with: read, write and delete.
@@ -458,17 +486,19 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let (_folder, base) = place("held");
         let path = base.join("operator.pem");
-        create_readable(&path, b"first").expect("created");
+        create_readable(&path, b"first").expect("the file should be created");
         let scanner = fs::OpenOptions::new()
             .read(true)
             .share_mode(SHARE_ALL)
             .open(&path)
-            .expect("held");
-        replace_readable(&path, b"second").expect("replaced while it is held");
+            .expect("the file should open as a scanner holds it");
+        replace_readable(&path, b"second").expect("the file should be replaced while it is held");
         drop(scanner);
-        assert_eq!(fs::read(&path).expect("read"), b"second");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
         assert_eq!(
-            fs::read_dir(&base).expect("listed").count(),
+            fs::read_dir(&base)
+                .expect("the folder should be listed")
+                .count(),
             1,
             "nothing beside it"
         );
@@ -480,8 +510,9 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let (_folder, base) = place("written-held");
         let path = base.join("operator.pem");
-        replace_readable(&path, b"first").expect("kept");
-        let fresh = written(&path, b"second", Access::Inherited).expect("written");
+        replace_readable(&path, b"first").expect("the file should be kept");
+        let fresh =
+            written(&path, b"second", Access::Inherited).expect("the file should be written");
         // Read without delete sharing, a moment, as a scanner may read what
         // was just written.
         let mut holder = Some(
@@ -489,7 +520,7 @@ mod tests {
                 .read(true)
                 .share_mode(0x1)
                 .open(&fresh)
-                .expect("held"),
+                .expect("the file should open as a scanner holds it"),
         );
         // The holder lets go at the first refusal, not after a sleep on
         // another thread: a thread scheduled late under load outlasted the
@@ -501,11 +532,13 @@ mod tests {
                 drop(holder.take());
             })
         })
-        .expect("switched once it is let go");
+        .expect("the file should be switched once it is let go");
         assert_eq!(refused, [true], "refused once, as held, then switched");
-        assert_eq!(fs::read(&path).expect("read"), b"second");
+        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
         assert_eq!(
-            fs::read_dir(&base).expect("listed").count(),
+            fs::read_dir(&base)
+                .expect("the folder should be listed")
+                .count(),
             1,
             "nothing beside it"
         );
@@ -515,9 +548,10 @@ mod tests {
     fn a_switch_that_fails_leaves_nothing_beside_its_target() {
         let (_folder, base) = place("refused-switch");
         let path = base.join("operator.pem");
-        fs::create_dir_all(path.join("in-the-way")).expect("a folder where the file goes");
-        let fresh = written(&path, b"new", Access::Inherited).expect("written");
-        switched(&path, &fresh).expect_err("a folder is in the way");
+        fs::create_dir_all(path.join("in-the-way"))
+            .expect("a folder should be made where the file goes");
+        let fresh = written(&path, b"new", Access::Inherited).expect("the file should be written");
+        switched(&path, &fresh).expect_err("a folder in the way should refuse the switch");
         assert!(!fresh.exists(), "the written file is removed");
     }
 }

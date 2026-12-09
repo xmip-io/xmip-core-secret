@@ -10,7 +10,11 @@
 //! are a C interface, reached no other way. Every block says where its
 //! pointers come from, how long they live and who frees what they hand
 //! back.
-#![allow(unsafe_code)]
+#![expect(
+    unsafe_code,
+    reason = "the access lists of files, and a move that never replaces, are a C interface, \
+              reached no other way"
+)]
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -122,6 +126,10 @@ pub fn create(path: &Path) -> Result<File> {
         .open(path)?;
     if let Err(failure) = protect(&file, false) {
         drop(file);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the list's failure is the one said; the file is removed where it can be"
+        )]
         let _ = std::fs::remove_file(path);
         return Err(failure);
     }

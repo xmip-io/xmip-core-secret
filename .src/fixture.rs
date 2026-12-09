@@ -7,6 +7,7 @@
 
 use crate::{KekHolder, KekName, SecretError, Store};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -14,6 +15,13 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 pub struct Memory {
     keys: Mutex<HashMap<String, Zeroizing<Vec<u8>>>>,
+}
+
+/// Nothing of the keys: a key is never printed.
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Memory").finish_non_exhaustive()
+    }
 }
 
 impl KekHolder for Memory {
