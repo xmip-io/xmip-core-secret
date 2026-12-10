@@ -10,7 +10,11 @@
 //! are a C interface, reached no other way. Every block says where its
 //! pointers come from, how long they live and who frees what they hand
 //! back.
-#![allow(unsafe_code)]
+#![expect(
+    unsafe_code,
+    reason = "the access lists of files, and a move that never replaces, are a C interface, \
+              reached no other way"
+)]
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -102,7 +106,9 @@ pub fn described(path: &Path) -> Result<String> {
         return Err(Error::last_os_error());
     }
     let text = Local(text.cast());
-    Ok(wide(text.0.cast()))
+    // SAFETY: `text` is the null-terminated string Windows just wrote, alive
+    // until its `Local` drops after `wide` has read it.
+    Ok(unsafe { wide(text.0.cast()) })
 }
 
 /// A new file at `path`, created owner-only before a byte is written: held
@@ -122,6 +128,10 @@ pub fn create(path: &Path) -> Result<File> {
         .open(path)?;
     if let Err(failure) = protect(&file, false) {
         drop(file);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the list's failure is the one said; the file is removed where it can be"
+        )]
         let _ = std::fs::remove_file(path);
         return Err(failure);
     }
@@ -217,9 +227,12 @@ fn protect(file: &File, directory: bool) -> Result<()> {
 /// The user this process runs as, its security identifier as text.
 fn user() -> Result<String> {
     let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: GetCurrentProcess answers a pseudo handle that needs no
-    // closing; `token` is a local Windows fills with a handle we own.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+    // SAFETY: GetCurrentProcess takes nothing and answers a pseudo handle
+    // that needs no closing.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: `process` is that pseudo handle; `token` is a local Windows
+    // fills with a handle we own.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
         return Err(Error::last_os_error());
     }
     // SAFETY: `token` was just opened for us and is closed once, when
@@ -253,7 +266,9 @@ fn user() -> Result<String> {
         return Err(Error::last_os_error());
     }
     let text = Local(text.cast());
-    Ok(wide(text.0.cast()))
+    // SAFETY: `text` is the null-terminated string Windows just wrote, alive
+    // until its `Local` drops after `wide` has read it.
+    Ok(unsafe { wide(text.0.cast()) })
 }
 
 /// A handle as the Windows calls take it.
@@ -271,16 +286,25 @@ fn succeeded(status: WIN32_ERROR) -> Result<()> {
 
 /// The null-terminated UTF-16 string at `text`, measured here and read by
 /// codec's one reading of a wide string.
-fn wide(text: *const u16) -> String {
+///
+/// # Safety
+///
+/// `text` points to a null-terminated UTF-16 string that stays alive and
+/// unchanged until this returns.
+unsafe fn wide(text: *const u16) -> String {
     let mut length = 0;
-    // SAFETY: `text` is a null-terminated string Windows allocated, alive
-    // until its `Local` drops after this returns; it is read up to its null.
-    unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
+    loop {
+        // SAFETY: the caller's string runs up to its null and nothing past
+        // it is read, so each unit read lies inside the string.
+        let unit = unsafe { text.wrapping_add(length).read() };
+        if unit == 0 {
+            break;
         }
-        codec::wide::decode_lossy(std::slice::from_raw_parts(text, length))
+        length += 1;
     }
+    // SAFETY: the `length` units before the null were each read just now.
+    let units = unsafe { std::slice::from_raw_parts(text, length) };
+    codec::wide::decode_lossy(units)
 }
 
 /// `path` as the Windows calls take it, ended by its NUL.

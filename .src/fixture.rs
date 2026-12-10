@@ -7,13 +7,22 @@
 
 use crate::{KekHolder, KekName, SecretError, Store};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Mutex;
+use xcore::lock::Locked;
 use zeroize::Zeroizing;
 
 /// Key-encryption keys in a map, gone when it is dropped.
 #[derive(Default)]
 pub struct Memory {
     keys: Mutex<HashMap<String, Zeroizing<Vec<u8>>>>,
+}
+
+/// Nothing of the keys: a key is never printed.
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Memory").finish_non_exhaustive()
+    }
 }
 
 impl KekHolder for Memory {
@@ -25,22 +34,16 @@ impl KekHolder for Memory {
     }
 
     fn read(&self, name: &KekName) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
-        let keys = self
-            .keys
-            .lock()
-            .map_err(|_| SecretError::store("poisoned"))?;
-        Ok(keys.get(name.as_str()).cloned())
+        Ok(self.keys.locked().get(name.as_str()).cloned())
     }
 
     fn create(&self, name: &KekName, material: &[u8]) -> Result<(), SecretError> {
-        let mut keys = self
-            .keys
-            .lock()
-            .map_err(|_| SecretError::store("poisoned"))?;
+        let mut keys = self.keys.locked();
         if keys.contains_key(name.as_str()) {
             return Err(SecretError::store(format!("'{name}' exists")));
         }
         keys.insert(name.to_string(), Zeroizing::new(material.to_vec()));
+        drop(keys);
         Ok(())
     }
 }

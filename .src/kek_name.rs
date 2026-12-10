@@ -60,7 +60,9 @@ mod tests {
     #[test]
     fn a_plain_name_is_taken() {
         assert_eq!(
-            KekName::new("runtime-store.1").expect("valid").as_str(),
+            KekName::new("runtime-store.1")
+                .expect("a plain name should be taken")
+                .as_str(),
             "runtime-store.1"
         );
     }
