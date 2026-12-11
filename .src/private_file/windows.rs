@@ -119,7 +119,7 @@ pub fn described(path: &Path) -> Result<String> {
 ///
 /// Where the file is there already, cannot be created, or the list cannot be
 /// set; the file is removed again in the last case.
-pub fn create(path: &Path) -> Result<File> {
+pub(crate) fn create(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -149,7 +149,7 @@ pub fn create(path: &Path) -> Result<File> {
 ///
 /// [`std::io::ErrorKind::AlreadyExists`] where a file is at `to`; or the
 /// move fails, and `from` is where it was.
-pub fn moved_unless_there(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn moved_unless_there(from: &Path, to: &Path) -> Result<()> {
     let (from, to) = (wide_path(from)?, wide_path(to)?);
     // SAFETY: both are NUL-terminated wide strings owned by this frame,
     // alive across the call, which reads them and keeps neither.
@@ -165,7 +165,7 @@ pub fn moved_unless_there(from: &Path, to: &Path) -> Result<()> {
 /// # Errors
 ///
 /// Where the directory cannot be opened or the list cannot be set.
-pub fn protect_directory(path: &Path) -> Result<()> {
+pub(crate) fn protect_directory(path: &Path) -> Result<()> {
     let directory = OpenOptions::new()
         .access_mode(WRITE_DAC | READ_CONTROL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)

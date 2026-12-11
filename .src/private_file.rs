@@ -323,6 +323,13 @@ fn parent(path: &Path) -> &Path {
 /// # Errors
 ///
 /// Where the directory cannot be opened or synced.
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "on Unix the sync can fail; Windows journals the move and has no directory to sync"
+    )
+)]
 pub fn synced(path: &Path) -> Result<()> {
     cfg_select! {
         unix => {
