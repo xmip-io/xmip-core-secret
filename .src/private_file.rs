@@ -11,7 +11,8 @@
 //! granting the user this process runs as and `SYSTEM` full control and no
 //! one else, protected from what the folder above passes down
 //! ([`owner_only`]). A directory is created owner-only where it is absent;
-//! one already there keeps what it has.
+//! one already there keeps what it has. Only the non-secret node start
+//! number grants Windows administrators read access for readiness checks.
 //!
 //! **Synced, then switched.** The file is synced to the disk before it takes
 //! its place — by a rename for [`replace`], for [`create`] by a link on Unix
@@ -82,6 +83,16 @@ pub fn directory(path: &Path) -> Result<()> {
 /// is then as it was.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     switched(path, &written(path, bytes, Access::Owner)?)
+}
+
+/// Keep a node's start number atomically. Windows administrators need to
+/// read it to reject stale readiness reports across service restarts.
+///
+/// # Errors
+///
+/// Returns the same storage and permission errors as [`replace`].
+pub fn replace_start(path: &Path, bytes: &[u8]) -> Result<()> {
+    switched(path, &written(path, bytes, Access::Start)?)
 }
 
 /// `bytes` kept whole at `path`, in place of what was there, as [`replace`]
@@ -210,6 +221,8 @@ fn is_leftover(name: &str) -> bool {
 enum Access {
     /// The user this process runs as, alone.
     Owner,
+    /// A node start number, readable by Windows administrators.
+    Start,
     /// What the directory gives what is made in it.
     Inherited,
 }
@@ -275,9 +288,9 @@ fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
     let nonce = codec::hex::encode(&codec::random::array::<{ NONCE_DIGITS / 2 }>());
     let fresh = folder.join(format!(".{}.{nonce}.new", name.to_string_lossy()));
     let mut file = match access {
-        Access::Owner => {
+        Access::Owner | Access::Start => {
             directory(folder)?;
-            opened(&fresh)?
+            opened(&fresh, access)?
         }
         Access::Inherited => {
             fs::create_dir_all(folder)?;
@@ -296,9 +309,10 @@ fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
 }
 
 /// A new file at `path`, owner-only as it is created.
-fn opened(path: &Path) -> Result<File> {
+fn opened(path: &Path, access: Access) -> Result<File> {
     cfg_select! {
         unix => {
+            let _ = access;
             use std::os::unix::fs::OpenOptionsExt;
             fs::OpenOptions::new()
                 .write(true)
@@ -306,7 +320,7 @@ fn opened(path: &Path) -> Result<File> {
                 .mode(0o600)
                 .open(path)
         }
-        windows => windows::create(path),
+        windows => windows::create(path, matches!(access, Access::Start)),
     }
 }
 
@@ -372,6 +386,23 @@ mod tests {
             unix => (if directory { "700" } else { "600" }).to_string(),
             windows => owner_only(directory).expect("the owner-only list should be written"),
         }
+    }
+
+    #[test]
+    fn only_the_start_number_is_readable_by_windows_administrators() {
+        let (_folder, base) = place("start");
+        let path = base.join("node.start.toml");
+        let expected = cfg_select! {
+            windows => format!("{}(A;;FR;;;BA)", owner(false)),
+            unix => owner(false),
+        };
+        for number in [b"1", b"2"] {
+            replace_start(&path, number).expect("start number");
+            assert_eq!(access(&path), expected);
+            assert_eq!(access(&base), owner(true));
+        }
+        replace(&path, b"private").expect("ordinary replacement");
+        assert_eq!(access(&path), owner(false));
     }
 
     #[test]

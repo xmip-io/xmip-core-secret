@@ -119,14 +119,14 @@ pub fn described(path: &Path) -> Result<String> {
 ///
 /// Where the file is there already, cannot be created, or the list cannot be
 /// set; the file is removed again in the last case.
-pub(crate) fn create(path: &Path) -> Result<File> {
+pub(super) fn create(path: &Path, start: bool) -> Result<File> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .access_mode(GENERIC_WRITE | WRITE_DAC | READ_CONTROL)
         .share_mode(0)
         .open(path)?;
-    if let Err(failure) = protect(&file, false) {
+    if let Err(failure) = protect(&file, false, start) {
         drop(file);
         #[expect(
             clippy::let_underscore_must_use,
@@ -170,12 +170,17 @@ pub(crate) fn protect_directory(path: &Path) -> Result<()> {
         .access_mode(WRITE_DAC | READ_CONTROL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
-    protect(&directory, true)
+    protect(&directory, true, false)
 }
 
 /// Set [`owner_only`]'s list on `file`, opened with `WRITE_DAC`.
-fn protect(file: &File, directory: bool) -> Result<()> {
-    let sddl = codec::wide::encode(&owner_only(directory)?).map_err(Error::other)?;
+fn protect(file: &File, directory: bool, start: bool) -> Result<()> {
+    let mut access = owner_only(directory)?;
+    if start {
+        // Read the start number without granting write or inherited rights.
+        access.push_str("(A;;FR;;;BA)");
+    }
+    let sddl = codec::wide::encode(&access).map_err(Error::other)?;
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `sddl` is a null-terminated UTF-16 string alive for the call.
     // `descriptor` is a local Windows fills with a LocalAlloc'd descriptor,
