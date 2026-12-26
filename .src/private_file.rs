@@ -312,8 +312,8 @@ fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
 fn opened(path: &Path, access: Access) -> Result<File> {
     cfg_select! {
         unix => {
-            let _ = access;
             use std::os::unix::fs::OpenOptionsExt;
+            let _ = access;
             fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
