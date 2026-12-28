@@ -16,9 +16,10 @@
 //!
 //! **Synced, then switched.** The file is synced to the disk before it takes
 //! its place — by a rename for [`replace`], for [`create`] by a link on Unix
-//! and a move on Windows, each refusing a file already there — and on Unix
-//! the directory is synced after, so the switch itself survives a crash.
-//! Windows journals the rename and the move.
+//! and a move on Windows, each refusing a file already there — and the
+//! directory is synced after, so the switch itself survives a crash. Every
+//! file replaced whole is written so, by `file::whole`; its access and
+//! never replacing another are what is added here.
 //!
 //! **A crash's leftover is swept.** A file written and never switched has a
 //! name of one exact shape, `.<name>.<16 hex>.new`; whoever opens a folder
@@ -34,8 +35,10 @@
 mod windows;
 
 use std::fs::{self, File};
-use std::io::{Error, ErrorKind, Result, Write};
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Result};
+use std::path::Path;
+
+use file::whole::{self, Written, held, is_leftover};
 use xcore::spent::on_sync;
 
 #[cfg(windows)]
@@ -82,7 +85,7 @@ pub fn directory(path: &Path) -> Result<()> {
 /// Where the directory, the file or the rename fails; what was at `path`
 /// is then as it was.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    switched(path, &written(path, bytes, Access::Owner)?)
+    written(path, bytes, Access::Owner)?.over()
 }
 
 /// Keep a node's start number atomically. Windows administrators need to
@@ -92,7 +95,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// Returns the same storage and permission errors as [`replace`].
 pub fn replace_start(path: &Path, bytes: &[u8]) -> Result<()> {
-    switched(path, &written(path, bytes, Access::Start)?)
+    written(path, bytes, Access::Start)?.over()
 }
 
 /// `bytes` kept whole at `path`, in place of what was there, as [`replace`]
@@ -106,67 +109,11 @@ pub fn replace_start(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Where the directory, the file or the rename fails; what was at `path`
 /// is then as it was.
 pub fn replace_readable(path: &Path, bytes: &[u8]) -> Result<()> {
-    switched(path, &written(path, bytes, Access::Inherited)?)
-}
-
-/// What was written at `fresh` renamed over `path`, its directory synced; a
-/// switch that fails leaves no `fresh` behind.
-///
-/// On Windows another process may hold either file for a moment just after
-/// it is written — a virus scanner reading it. One holding `path` with
-/// delete sharing, as a scanner does, is no obstacle: where the plain
-/// rename is refused, the standard library renames again with POSIX
-/// semantics (`SetFileInformationByHandle`, `FileRenameInfoEx`,
-/// `FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS`),
-/// which replaces a file held so. One holding `fresh`, which nothing renames
-/// while it is held, is waited out a few milliseconds at most
-/// ([`HELD_TRIES`]); on Unix a rename is never refused for a reader.
-fn switched(path: &Path, fresh: &Path) -> Result<()> {
-    held_out(|| fs::rename(fresh, path)).inspect_err(|_| discarded(fresh))?;
-    synced(parent(path))
-}
-
-/// The written file `fresh` removed once it is wanted no more — linked,
-/// failed to be written, or failed to be put in place — tried as
-/// [`held_out`] tries. A step that
-/// failed says its own failure, and a file that cannot be removed is a
-/// leftover [`sweep`] takes.
-fn discarded(fresh: &Path) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the step's own failure is the one said; sweep takes a file left"
-    )]
-    let _ = held_out(|| fs::remove_file(fresh));
-}
-
-/// How often a step another process refuses for a moment is tried, a
-/// millisecond apart: a bound of a few milliseconds, never a long wait.
-const HELD_TRIES: u32 = 5;
-
-/// Whether `refused` is another process holding the file: on Windows,
-/// `ERROR_ACCESS_DENIED` or `ERROR_SHARING_VIOLATION`; never on Unix, where
-/// a reader refuses no rename.
-fn held(refused: &Error) -> bool {
-    cfg!(windows) && matches!(refused.raw_os_error(), Some(5 | 32))
-}
-
-/// `step`, tried again a millisecond later while another process holds the
-/// file ([`held`]), at most [`HELD_TRIES`] times; any other failure at once.
-fn held_out(mut step: impl FnMut() -> Result<()>) -> Result<()> {
-    let mut tried = 1;
-    loop {
-        match step() {
-            Err(refused) if held(&refused) && tried < HELD_TRIES => {
-                tried += 1;
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            done => return done,
-        }
-    }
+    written(path, bytes, Access::Inherited)?.over()
 }
 
 /// Every file a crash left in `folder` between writing and switching — a
-/// name of exactly the shape this module gives one, `.<name>.<16 hex>.new`
+/// name of exactly the shape a new file is given ([`is_leftover`])
 /// — removed. Whoever opens a folder of private files calls it first; a
 /// missing folder holds none.
 ///
@@ -197,25 +144,6 @@ pub fn sweep(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The digits of the random part of a written file's name.
-const NONCE_DIGITS: usize = 16;
-
-/// Whether `name` is the shape [`written`] gives: a dot, a name, a dot,
-/// sixteen lower-case hex digits, `.new`.
-fn is_leftover(name: &str) -> bool {
-    let Some(inner) = name.strip_circumfix('.', ".new") else {
-        return false;
-    };
-    let Some((kept, nonce)) = inner.rsplit_once('.') else {
-        return false;
-    };
-    !kept.is_empty()
-        && nonce.len() == NONCE_DIGITS
-        && nonce
-            .bytes()
-            .all(|digit| digit.is_ascii_digit() || (b'a'..=b'f').contains(&digit))
-}
-
 /// The access a written file is created with.
 #[derive(Clone, Copy)]
 enum Access {
@@ -235,7 +163,7 @@ enum Access {
 /// [`ErrorKind::AlreadyExists`] where `path` is there; or the directory,
 /// the file or the link fails, and nothing is at `path`.
 pub fn create(path: &Path, bytes: &[u8]) -> Result<()> {
-    linked(path, &written(path, bytes, Access::Owner)?)
+    linked(written(path, bytes, Access::Owner)?)
 }
 
 /// `bytes` kept whole at `path`, never over a file already there, as
@@ -248,64 +176,37 @@ pub fn create(path: &Path, bytes: &[u8]) -> Result<()> {
 /// [`ErrorKind::AlreadyExists`] where `path` is there; or the directory,
 /// the file or the link fails, and nothing is at `path`.
 pub fn create_readable(path: &Path, bytes: &[u8]) -> Result<()> {
-    linked(path, &written(path, bytes, Access::Inherited)?)
+    linked(written(path, bytes, Access::Inherited)?)
 }
 
-/// What was written at `fresh` put at `path`, which a file already there
-/// refuses; the directory synced. On Unix linked there, then `fresh`
-/// removed. On Windows moved there (`windows::moved_unless_there`), never
-/// linked: a file given a second name and the first removed was refused
-/// the next rename over it for up to a second, so a chain created and then
-/// renewed failed with `Access is denied` (2026-11-02). Either way a step
-/// another process refuses a moment is waited out ([`held_out`]) and
-/// nothing is left behind.
-fn linked(path: &Path, fresh: &Path) -> Result<()> {
-    let placed = cfg_select! {
-        windows => held_out(|| windows::moved_unless_there(fresh, path))
-            .inspect_err(|_| discarded(fresh)),
-        _ => {{
-            let linked = fs::hard_link(fresh, path);
-            discarded(fresh);
-            linked
-        }}
-    };
-    placed?;
-    synced(parent(path))
+/// What was written put at its path, which a file already there refuses;
+/// the directory synced. On Unix linked there. On Windows moved there
+/// (`windows::moved_unless_there`), never linked: a file given a second
+/// name and the first removed was refused the next rename over it for up to
+/// a second, so a chain created and then renewed failed with `Access is
+/// denied`. Either way nothing is left behind.
+fn linked(written: Written) -> Result<()> {
+    written.put(cfg_select! {
+        windows => windows::moved_unless_there,
+        _ => |fresh: &Path, path: &Path| fs::hard_link(fresh, path),
+    })
 }
 
-/// `bytes` in a new file beside `path` with `access`, synced, its name a
-/// random one that cannot be the name of a file kept here: the first step
-/// of [`replace`] and [`create`], which a crash may leave, nothing reads and
-/// [`sweep`] removes.
-fn written(path: &Path, bytes: &[u8], access: Access) -> Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| {
-        Error::new(
-            ErrorKind::InvalidInput,
-            format!("{} names no file", path.display()),
-        )
-    })?;
-    let folder = parent(path);
-    let nonce = codec::hex::encode(&codec::random::array::<{ NONCE_DIGITS / 2 }>());
-    let fresh = folder.join(format!(".{}.{nonce}.new", name.to_string_lossy()));
-    let mut file = match access {
-        Access::Owner | Access::Start => {
-            directory(folder)?;
-            opened(&fresh, access)?
+/// `bytes` in a new file beside `path` with `access`, synced: the first
+/// step of [`replace`] and [`create`], which a crash may leave, nothing
+/// reads and [`sweep`] removes.
+fn written(path: &Path, bytes: &[u8], access: Access) -> Result<Written> {
+    if let Some(folder) = path.parent().filter(|folder| !folder.is_empty()) {
+        match access {
+            Access::Owner | Access::Start => directory(folder)?,
+            Access::Inherited => fs::create_dir_all(folder)?,
         }
-        Access::Inherited => {
-            fs::create_dir_all(folder)?;
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&fresh)?
-        }
+    }
+    let open = |fresh: &Path| match access {
+        Access::Owner | Access::Start => opened(fresh, access),
+        Access::Inherited => whole::opened(fresh),
     };
-    let kept = file
-        .write_all(bytes)
-        .and_then(|()| on_sync(|| file.sync_all()));
-    drop(file);
-    kept.inspect_err(|_| discarded(&fresh))?;
-    Ok(fresh)
+    Written::beside(path, bytes, open, |sync| on_sync(sync))
 }
 
 /// A new file at `path`, owner-only as it is created.
@@ -324,43 +225,21 @@ fn opened(path: &Path, access: Access) -> Result<File> {
     }
 }
 
-/// The directory `path` is in; the current one for a bare name.
-fn parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
-/// The directory at `path` synced, so a rename or link inside it survives
-/// a crash. On Unix; Windows journals both and has no directory to sync.
+/// The directory at `path` synced, so every name put inside it survives a
+/// crash.
 ///
 /// # Errors
 ///
 /// Where the directory cannot be opened or synced.
-#[cfg_attr(
-    windows,
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "on Unix the sync can fail; Windows journals the move and has no directory to sync"
-    )
-)]
 pub fn synced(path: &Path) -> Result<()> {
-    cfg_select! {
-        unix => {
-            let directory = File::open(path)?;
-            on_sync(|| directory.sync_all())
-        }
-        windows => {
-            let _ = path;
-            Ok(())
-        }
-    }
+    on_sync(|| file::synced::folder(path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use file::temporary::Folder;
+    use std::path::PathBuf;
 
     /// A folder of the test's own, and a place in it not made yet.
     fn place(test: &str) -> (Folder, PathBuf) {
@@ -443,9 +322,17 @@ mod tests {
         let (_folder, base) = place("crash");
         let path = base.join("key.pem");
         replace(&path, b"old").expect("the file should be kept");
-        let fresh = written(&path, b"new", Access::Owner).expect("the file should be written");
+        let new = written(&path, b"new", Access::Owner).expect("the file should be written");
         assert_eq!(fs::read(&path).expect("the file should be read"), b"old");
-        assert_eq!(access(&fresh), owner(false), "owner-only before a byte");
+        assert_eq!(
+            access(new.fresh()),
+            owner(false),
+            "owner-only before a byte"
+        );
+        let fresh = new.fresh().to_path_buf();
+        drop(new);
+        // A crash runs no drop, so what it leaves is still there.
+        fs::write(&fresh, b"new").expect("the leftover should be written");
         replace(&path, b"newer").expect("the file should be replaced after the crash");
         assert_eq!(fs::read(&path).expect("the file should be read"), b"newer");
 
@@ -537,54 +424,14 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_written_file_held_a_moment_is_waited_out_and_left_nowhere() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let (_folder, base) = place("written-held");
-        let path = base.join("operator.pem");
-        replace_readable(&path, b"first").expect("the file should be kept");
-        let fresh =
-            written(&path, b"second", Access::Inherited).expect("the file should be written");
-        // Read without delete sharing, a moment, as a scanner may read what
-        // was just written.
-        let mut holder = Some(
-            fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0x1)
-                .open(&fresh)
-                .expect("the file should open as a scanner holds it"),
-        );
-        // The holder lets go at the first refusal, not after a sleep on
-        // another thread: a thread scheduled late under load outlasted the
-        // tries, and the test failed for the scheduler (2026-11-04).
-        let mut refused = Vec::new();
-        held_out(|| {
-            fs::rename(&fresh, &path).inspect_err(|failure| {
-                refused.push(held(failure));
-                drop(holder.take());
-            })
-        })
-        .expect("the file should be switched once it is let go");
-        assert_eq!(refused, [true], "refused once, as held, then switched");
-        assert_eq!(fs::read(&path).expect("the file should be read"), b"second");
-        assert_eq!(
-            fs::read_dir(&base)
-                .expect("the folder should be listed")
-                .count(),
-            1,
-            "nothing beside it"
-        );
-    }
-
     #[test]
     fn a_switch_that_fails_leaves_nothing_beside_its_target() {
         let (_folder, base) = place("refused-switch");
         let path = base.join("operator.pem");
         fs::create_dir_all(path.join("in-the-way"))
             .expect("a folder should be made where the file goes");
-        let fresh = written(&path, b"new", Access::Inherited).expect("the file should be written");
-        switched(&path, &fresh).expect_err("a folder in the way should refuse the switch");
-        assert!(!fresh.exists(), "the written file is removed");
+        replace_readable(&path, b"new").expect_err("a folder in the way should refuse the switch");
+        let left = fs::read_dir(&base).expect("the folder should be listed");
+        assert_eq!(left.count(), 1, "the written file is removed");
     }
 }
