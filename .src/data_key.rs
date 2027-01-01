@@ -197,27 +197,44 @@ impl DataKey {
     /// or fail their tag: altered, sealed under another key, or sealed for
     /// another `aad`.
     pub fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, SecretError> {
-        if sealed.len() < NONCE_LEN + TAG_LEN {
+        self.open_owned(aad, sealed.to_vec(), 0)
+    }
+
+    /// As [`DataKey::open`], what was sealed standing in `held` after its
+    /// first `prefix` bytes, which name a layout: opened where it lies and
+    /// moved to the front, so a record read from a store is never copied to
+    /// be opened.
+    ///
+    /// # Errors
+    ///
+    /// As [`DataKey::open`].
+    pub fn open_owned(
+        &self,
+        aad: &[u8],
+        mut held: Vec<u8>,
+        prefix: usize,
+    ) -> Result<Vec<u8>, SecretError> {
+        let sealed = held.get(prefix..).unwrap_or_default();
+        let Some(nonce) = sealed
+            .first_chunk::<NONCE_LEN>()
+            .filter(|_| sealed.len() >= NONCE_LEN + TAG_LEN)
+        else {
             return Err(SecretError::Refused {
                 reason: format!("{} bytes cannot be a sealed value", sealed.len()),
             });
-        }
-        let (nonce, body) = sealed.split_at(NONCE_LEN);
-        let nonce = Nonce::try_assume_unique_for_key(nonce)
-            .map_err(|Unspecified| SecretError::store("nonce length"))?;
-        // Opened in place, the tag cut off: one allocation.
-        let mut body = body.to_vec();
+        };
+        let nonce = Nonce::assume_unique_for_key(*nonce);
         let opened = self
             .cipher()?
-            .open_in_place(nonce, Aad::from(aad), &mut body)
+            .open_within(nonce, Aad::from(aad), &mut held, prefix + NONCE_LEN..)
             .map_err(|Unspecified| SecretError::Refused {
                 reason: "the authentication tag does not match: altered, another key, \
                          or another place"
                     .to_string(),
             })?
             .len();
-        body.truncate(opened);
-        Ok(body)
+        held.truncate(opened);
+        Ok(held)
     }
 
     /// Keyed BLAKE3 of `data` under this key: a name that can be looked up
